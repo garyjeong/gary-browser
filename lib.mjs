@@ -101,7 +101,8 @@ const NO_TARGET = new Set(['skills', 'version', 'status', 'permissions', 'list-a
 const READ_FRONT = new Set(['snapshot']);
 // 붙여넣기 단축키: 클립보드 읽기를 막아도 붙여 넣고 읽으면 같다. 키 v 에 shift 말고 다른 수식키가 하나라도 붙으면 막는다
 // (agent-desktop 은 cmd · command · meta · super · win · ctrl · control · alt · option · shift 를 받는다, 실측). 메뉴의 「붙여넣기」를 누르는 길은 남는다(README).
-const PASTE = (combo) => { const k = String(combo).toLowerCase().split('+').map((x) => x.trim()); return k.at(-1) === 'v' && k.slice(0, -1).some((m) => m !== 'shift'); };
+// agent-desktop 의 구분자는 + 뿐이지만(실측) - · 띄어쓰기도 구분자로 보고 넓게 막는다.
+const PASTE = (combo) => { const k = String(combo).toLowerCase().split(/[+\s-]+/).filter(Boolean); return k.at(-1) === 'v' && k.slice(0, -1).some((m) => m !== 'shift'); };
 // agent-desktop 은 「@아이디:e번호」 꼴만 받고 아이디는 대소문자를 가리지 않는다(실측). 그보다 넓게 잡아 놓치지 않는다.
 const REF = /@([^\s:]+):e\d+/gi;
 const POINT = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/;
@@ -146,11 +147,11 @@ export function macPlan(args) {
     p.points.push([x, y]);
   }
   for (const a of rest) for (const m of a.matchAll(REF)) p.snaps.push(m[1]);
+  // 기다리기(-w)는 어느 앱을 기다리는지 적힌 때만 받는다. 명령과 상관없이 — 기다리는 동안 맨 앞 앱이 막힌 앱으로 바뀌면 그 앱 글을 떠볼 수 있다.
+  if (waitFor && !p.apps.length && !p.windows.length && !p.snaps.length) return { refuse: '-w · --wait-for 로 기다릴 때는 --app 이나 ref 로 대상을 적어야 합니다' };
   const named = p.apps.length + p.windows.length + p.snaps.length + p.points.length;
   if (!named && !NO_TARGET.has(cmd)) {
     if (!READ_FRONT.has(cmd)) return { refuse: `${cmd} 는 대상을 적어야 합니다(--app 또는 snapshot 의 ref)` };
-    // 기다리는 동안 맨 앞 앱이 막힌 앱으로 바뀌면 그 앱 글에 그 글자가 있는지 떠볼 수 있다.
-    if (waitFor) return { refuse: '-w · --wait-for 로 기다릴 때는 --app 으로 앱을 적어야 합니다' };
     p.frontmost = true;
   }
   return p;

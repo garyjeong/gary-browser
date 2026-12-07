@@ -92,8 +92,14 @@ test('맥 앱: 검토하지 않은 플래그 · 빈 대상 값 · 알림 · 붙�
   assert.match(macPlan(['press', 'control+v', '--app', 'Notes']).refuse, /붙여넣기/);
   assert.equal(macPlan(['press', 'shift+v', '--app', 'Notes']).refuse, undefined); // 대문자 V 입력
   assert.equal(macPlan(['press', 'v', '--app', 'Notes']).refuse, undefined);
+  assert.match(macPlan(['press', 'cmd-v', '--app', 'Notes']).refuse, /붙여넣기/); // 다른 구분자도 넓게
+  assert.match(macPlan(['press', 'cmd v', '--app', 'Notes']).refuse, /붙여넣기/);
+  assert.equal(macPlan(['press', 'cmd+-', '--app', 'Notes']).refuse, undefined); // 축소 단축키
   assert.match(macPlan(['snapshot', '-w', 'statictext:123456']).refuse, /--app/); // 맨 앞 앱에서 기다리며 떠보기
+  assert.match(macPlan(['wait', '500', '-w', 'button:OK']).refuse, /--app/); // 명령과 상관없이
+  assert.match(macPlan(['mouse-click', '--headed', '--xy', '10,20', '--wait-for-gone=button:OK']).refuse, /--app/);
   assert.equal(macPlan(['snapshot', '--app', 'Notes', '--wait-for=statictext:1']).refuse, undefined);
+  assert.equal(macPlan(['click', '@s1:e2', '-w', 'button:OK']).refuse, undefined);
   assert.deepEqual(macPlan(['click', '@../x:e1']).snaps, ['../x']); // ref 는 넓게 잡는다(서버가 모르는 스냅샷이라 거부)
   assert.deepEqual(macPlan(['get', '@S2IQX:e1']).snaps, ['S2IQX']);
   assert.deepEqual(macPlan(['mouse-wheel', '--headed', '--x', '5', '--y', '6', '--dy', '-3']).points, [[5, 6]]); // 음수 값은 플래그가 아니다
