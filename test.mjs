@@ -1,25 +1,19 @@
-// node --test : 중계기의 문지기 판단(웹페이지 거부 · 열쇠 · 확장 출처 · 브라우저 고르기 · 막힌 앱)
+// node --test : 크롬 메시지 틀 · 브라우저 고르기 · 막힌 앱
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PORT, EXT_ID, httpAllowed, wsAllowed, pickBrowser, macBlocked } from './lib.mjs';
+import { frame, unframe, pickBrowser, macBlocked } from './lib.mjs';
 
-const host = `127.0.0.1:${PORT}`;
-const good = { host, authorization: 'Bearer secret' };
-
-test('MCP 요청: 열쇠 · Host 가 맞고 Origin 이 없을 때만 통과', () => {
-  assert.equal(httpAllowed(good, 'secret').ok, true);
-  assert.equal(httpAllowed({ ...good, host: `localhost:${PORT}` }, 'secret').ok, true);
-  assert.equal(httpAllowed({ ...good, origin: 'https://evil.example' }, 'secret').why, 'origin');
-  assert.equal(httpAllowed({ ...good, host: 'evil.example:17357' }, 'secret').why, 'host');
-  assert.equal(httpAllowed({ ...good, authorization: 'Bearer wrong!' }, 'secret').why, 'token');
-  assert.equal(httpAllowed({ host }, 'secret').why, 'token');
-});
-
-test('확장 연결: 우리 확장 출처만', () => {
-  assert.equal(wsAllowed({ host, origin: `chrome-extension://${EXT_ID}` }), true);
-  assert.equal(wsAllowed({ host, origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }), false);
-  assert.equal(wsAllowed({ host, origin: 'https://evil.example' }), false);
-  assert.equal(wsAllowed({ host }), false);
+test('크롬 메시지 틀: 나뉘어 와도, 붙어 와도 메시지 단위로 꺼낸다', () => {
+  const a = frame(JSON.stringify({ type: 'hello', name: '크롬' }));
+  const b = frame(JSON.stringify({ id: 1, ok: true, result: 'x'.repeat(70_000) }));
+  const all = Buffer.concat([a, b]);
+  const first = unframe(all.subarray(0, a.length + 10)); // 둘째는 덜 옴
+  assert.deepEqual(first.messages.map((m) => JSON.parse(m).type), ['hello']);
+  assert.equal(first.rest.length, 10);
+  const second = unframe(Buffer.concat([first.rest, all.subarray(a.length + 10)]));
+  assert.equal(JSON.parse(second.messages[0]).result.length, 70_000);
+  assert.equal(second.rest.length, 0);
+  assert.deepEqual(unframe(all.subarray(0, 3)).messages, []); // 길이 머리도 덜 옴
 });
 
 test('브라우저 고르기: 여럿이면 짐작하지 않는다', () => {

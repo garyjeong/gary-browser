@@ -1,6 +1,4 @@
-// gary-browser 확장: 내 맥의 중계기(127.0.0.1)에 붙어, 받은 도구 호출을 디버거(CDP)로 이 브라우저에서 실행한다.
-const RELAY = 'ws://127.0.0.1:17357/ext';
-let ws = null;
+// gary-browser 확장: 내 맥의 중계기에 붙어, 받은 도구 호출을 디버거(CDP)로 이 브라우저에서 실행한다.
 let lastTab = null;
 const attached = new Set();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,42 +19,54 @@ async function note(tool, args, ok) {
 }
 
 // ── 중계기 연결 ─────────────────────────────────────────
+// 크롬 네이티브 메시지: 크롬이 등록된 다리(com.gary.browser)를 이 확장에만 띄워 주고,
+// 다리는 내 계정 폴더 안 통로로 중계기에 붙는다. 네트워크 포트도 열쇠도 없다.
+// 다리가 붙어 있는 동안 서비스 워커는 잠들지 않는다(크롬 105+). 붙어 있다 끊기면 3초 뒤 다시, 처음부터 안 붙으면 30초 알람이 다시 붙인다
+// (중계기가 꺼져 있을 때 몇 초마다 node 를 띄우지 않으려는 것).
+const HOST = 'com.gary.browser';
+let port = null;
+
+async function hello() {
+  const p = port;
+  p?.postMessage({ type: 'hello', name: await myName(), browser: kind(), version: chrome.runtime.getManifest().version });
+}
+
 async function connect() {
   const { paused } = await chrome.storage.local.get('paused');
-  if (paused || (ws && ws.readyState <= WebSocket.OPEN)) return;
-  ws = new WebSocket(RELAY);
-  ws.onopen = async () => ws.send(JSON.stringify({ type: 'hello', name: await myName(), browser: kind(), version: chrome.runtime.getManifest().version }));
-  ws.onmessage = async (e) => {
-    const m = JSON.parse(e.data);
-    if (m.type === 'welcome') return setStatus({ state: 'connected', name: m.name });
+  if (paused || port) return;
+  const p = (port = chrome.runtime.connectNative(HOST));
+  let welcomed = false;
+  p.onMessage.addListener(async (m) => {
+    if (m.type === 'welcome') { welcomed = true; return setStatus({ state: 'connected', name: m.name }); }
     if (m.type === 'error') return setStatus({ state: 'error', message: m.message });
     if (m.type === 'reload') return chrome.runtime.reload();
     const args = m.args || {};
     try {
       const result = await TOOLS[m.tool](args);
-      ws.send(JSON.stringify({ id: m.id, ok: true, result }));
+      p.postMessage({ id: m.id, ok: true, result });
       note(m.tool, args, true);
     } catch (err) {
-      ws.send(JSON.stringify({ id: m.id, ok: false, error: String(err?.message || err) }));
+      p.postMessage({ id: m.id, ok: false, error: String(err?.message || err) });
       note(m.tool, args, false);
     }
-  };
-  ws.onclose = () => {
-    setStatus({ state: 'closed' });
-    setTimeout(connect, 3000);
-  };
+  });
+  p.onDisconnect.addListener(() => {
+    const why = chrome.runtime.lastError?.message || '';
+    if (port === p) port = null;
+    setStatus({ state: 'closed', message: /not found/i.test(why) ? '다리 프로그램이 등록되지 않았습니다 · 설치 스크립트를 돌리세요' : '' });
+    if (welcomed) setTimeout(connect, 3000);
+  });
+  hello();
 }
 
-// MV3 서비스 워커는 30초 조용하면 잠든다. 20초마다 보내 깨어 있게 하고, 잠들었으면 알람이 다시 붙인다.
-setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send('{"type":"ping"}'), 20_000);
 chrome.alarms.create('reconnect', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
-chrome.storage.onChanged.addListener(async (c, area) => {
+chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local') return;
-  if (c.paused?.newValue) { ws?.close(); return setStatus({ state: 'paused' }); }
-  if (c.name && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'hello', name: await myName(), browser: kind(), version: chrome.runtime.getManifest().version }));
+  if (ch.paused?.newValue) { port?.disconnect(); port = null; return setStatus({ state: 'paused' }); }
+  if (ch.name) hello();
   connect();
 });
 connect();

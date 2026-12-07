@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const LABEL = { connected: (s) => `연결됨 · 「${s.name}」`, closed: () => '중계기에 닿지 않음 · 3초마다 다시 시도', error: (s) => s.message, paused: () => '끊어 둠' };
+const LABEL = { connected: (s) => `연결됨 · 「${s.name}」`, closed: (s) => s.message || '중계기에 닿지 않음 · 30초마다 다시 시도', error: (s) => s.message, paused: () => '끊어 둠' };
 
 async function render() {
   const { name = '', paused } = await chrome.storage.local.get(['name', 'paused']);

@@ -1,25 +1,30 @@
-// 중계기의 순수 판단 함수. 네트워크·파일을 만지지 않아 test.mjs 에서 그대로 시험한다.
-import crypto from 'node:crypto';
+// 중계기 · 다리 · MCP 입구가 함께 쓰는 값과 순수 판단 함수. 네트워크·파일을 만지지 않아 test.mjs 에서 그대로 시험한다.
+import os from 'node:os';
+import path from 'node:path';
 
-export const PORT = Number(process.env.GARY_BROWSER_PORT || 17357);
-// extension/manifest.json 의 "key" 로 고정된 확장 ID. 키를 바꾸면 이 값도 바꾼다.
+// 통로는 내 계정 폴더(700) 안의 소켓 파일 둘뿐이다. 네트워크 포트는 열지 않는다.
+export const HOME = path.join(os.homedir(), '.gary-browser');
+export const MCP_SOCK = path.join(HOME, 'mcp.sock'); // 에이전트(MCP) 입구
+export const EXT_SOCK = path.join(HOME, 'ext.sock'); // 브라우저 확장(다리) 입구
+// extension/manifest.json 의 "key" 로 고정된 확장 ID. 크롬 다리 등록 파일의 allowed_origins 에 들어간다.
 export const EXT_ID = 'piginbpdnhjhnomfikamojjppcjhabol';
 
-const hostOk = (host) => host === `127.0.0.1:${PORT}` || host === `localhost:${PORT}`;
-
-// MCP 요청: 웹페이지(Origin 이 붙는 요청)와 다른 Host(DNS 리바인딩)는 거부하고, 열쇠가 맞아야 통과.
-export function httpAllowed(headers, token) {
-  if (!hostOk(headers.host)) return { ok: false, why: 'host' };
-  if (headers.origin) return { ok: false, why: 'origin' };
-  const got = Buffer.from(String(headers.authorization || ''));
-  const want = Buffer.from(`Bearer ${token}`);
-  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return { ok: false, why: 'token' };
-  return { ok: true };
+// 크롬 네이티브 메시지 틀: 4바이트 길이(리틀 엔디언) + JSON 글.
+export function frame(text) {
+  const body = Buffer.from(text, 'utf8');
+  const head = Buffer.alloc(4);
+  head.writeUInt32LE(body.length);
+  return Buffer.concat([head, body]);
 }
-
-// 확장 연결: 웹페이지는 Origin 을 속일 수 없으므로 우리 확장 ID 출처만 받는다.
-export function wsAllowed(headers) {
-  return hostOk(headers.host) && headers.origin === `chrome-extension://${EXT_ID}`;
+// 쌓인 바이트에서 다 도착한 메시지만 꺼내고, 덜 온 나머지는 rest 로 돌려준다.
+export function unframe(buf) {
+  const messages = [];
+  while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+    const n = buf.readUInt32LE(0);
+    messages.push(buf.subarray(4, 4 + n).toString('utf8'));
+    buf = buf.subarray(4 + n);
+  }
+  return { messages, rest: buf };
 }
 
 // 이름이 없으면 하나일 때만 고르고, 여럿이면 짐작하지 않고 되묻게 한다.

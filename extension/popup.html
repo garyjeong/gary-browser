@@ -6,7 +6,6 @@
     :root { color-scheme: light dark; --ink: light-dark(#172237, #e6eaf2); --muted: light-dark(#657187, #9aa5b8); --line: light-dark(#e1e7ef, #2b3342); --a: light-dark(#6153ba, #a99cf0); --ok: light-dark(#16776e, #5cc4b6); --bad: light-dark(#c0392b, #f08a80); }
     body { width: 280px; margin: 0; padding: 14px; font: 13px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; color: var(--ink); }
     h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 14px; }
-    h1 i { width: 12px; height: 12px; border-radius: 4px; background: var(--a); }
     label, .sub { display: block; margin: 12px 0 5px; color: var(--muted); font-size: 12px; }
     .row { display: flex; gap: 6px; }
     input { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; font: inherit; color: inherit; background: transparent; }
@@ -21,7 +20,7 @@
   </style>
 </head>
 <body>
-  <h1><i></i>gary-browser</h1>
+  <h1><img src="icons/32.png" width="16" height="16" alt="">gary-browser</h1>
   <label for="name">이 브라우저 이름</label>
   <div class="row"><input id="name" placeholder="예: 스테이징 크롬" maxlength="40"><button id="save">저장</button></div>
   <div id="status">확인 중</div>

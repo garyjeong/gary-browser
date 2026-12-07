@@ -1,22 +1,18 @@
-// gary-browser 중계기: 에이전트(MCP) ↔ 브라우저 확장(WebSocket) · 맥 앱(agent-desktop) 을 내 맥 안에서만 잇는다.
-import http from 'node:http';
+// gary-browser 중계기: 에이전트(MCP) ↔ 브라우저 확장(크롬 다리) · 맥 앱(agent-desktop) 을 내 맥 안에서만 잇는다.
+// 입구는 내 계정 폴더(700) 안의 소켓 파일 둘뿐이다. 네트워크 포트를 열지 않으므로 웹페이지 · 다른 계정 · 격리된 앱은 닿지 못하고, 열쇠도 필요 없다.
 import fs from 'node:fs';
-import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import readline from 'node:readline';
 import { execFile } from 'node:child_process';
-import { WebSocketServer } from 'ws';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { PORT, httpAllowed, wsAllowed, pickBrowser, macBlocked } from './lib.mjs';
+import { HOME, MCP_SOCK, EXT_SOCK, pickBrowser, macBlocked } from './lib.mjs';
 
-const HOME = process.env.GARY_BROWSER_HOME || path.join(os.homedir(), '.gary-browser');
-fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+process.umask(0o077); // 이 프로세스가 만드는 파일 · 소켓은 내 계정만
+fs.mkdirSync(HOME, { recursive: true });
 fs.chmodSync(HOME, 0o700);
-const TOKEN_FILE = path.join(HOME, 'token');
-if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
-const TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
 const LOG = path.join(HOME, 'activity.jsonl');
 const AGENT_DESKTOP = ['/opt/homebrew/bin/agent-desktop', '/usr/local/bin/agent-desktop'].find((p) => fs.existsSync(p));
 
@@ -26,7 +22,7 @@ const log = (tool, target, ok, t0) =>
   fs.appendFile(LOG, JSON.stringify({ t: new Date().toISOString(), tool, target, ok, ms: Date.now() - t0 }) + '\n', () => {});
 
 // ── 브라우저 연결 ─────────────────────────────────────────
-const browsers = new Map(); // 이름 → { ws, info, pending }
+const browsers = new Map(); // 이름 → { sock, send, info, pending }
 let seq = 0;
 
 function call(name, tool, args, timeoutMs = 60_000) {
@@ -38,13 +34,13 @@ function call(name, tool, args, timeoutMs = 60_000) {
       reject(new Error(`${name}: ${tool} 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다`));
     }, timeoutMs);
     b.pending.set(id, { resolve, reject, timer });
-    b.ws.send(JSON.stringify({ id, tool, args }));
+    b.send({ id, tool, args });
   });
 }
 
-function drop(name, ws) {
+function drop(name, sock) {
   const b = browsers.get(name);
-  if (!b || b.ws !== ws) return;
+  if (!b || b.sock !== sock) return;
   for (const p of b.pending.values()) {
     clearTimeout(p.timer);
     p.reject(new Error(`${name} 연결이 끊겼습니다`));
@@ -52,20 +48,24 @@ function drop(name, ws) {
   browsers.delete(name);
 }
 
-function onExtension(ws) {
+// 확장 하나 = 다리 하나 = 통로 연결 하나. 한 줄에 JSON 하나씩 주고받는다.
+function onExtension(sock) {
   let name = null;
-  ws.on('message', (data) => {
+  const send = (m) => sock.write(JSON.stringify(m) + '\n');
+  sock.on('error', () => {});
+  sock.on('close', () => name && drop(name, sock));
+  readline.createInterface({ input: sock }).on('line', (line) => {
     let m;
-    try { m = JSON.parse(data); } catch { return; }
+    try { m = JSON.parse(line); } catch { return; }
     if (m.type === 'hello') {
       const want = String(m.name || '').trim().slice(0, 40);
       const taken = browsers.get(want);
-      if (!want) return ws.send(JSON.stringify({ type: 'error', message: '브라우저 이름이 비어 있습니다' }));
-      if (taken && taken.ws !== ws) return ws.send(JSON.stringify({ type: 'error', message: `「${want}」 이름을 다른 브라우저가 쓰고 있습니다` }));
-      if (name && name !== want) drop(name, ws);
+      if (!want) return send({ type: 'error', message: '브라우저 이름이 비어 있습니다' });
+      if (taken && taken.sock !== sock) return send({ type: 'error', message: `「${want}」 이름을 다른 브라우저가 쓰고 있습니다` });
+      if (name && name !== want) drop(name, sock);
       name = want;
-      browsers.set(name, { ws, info: { kind: m.browser, version: m.version, since: new Date().toISOString() }, pending: new Map() });
-      return ws.send(JSON.stringify({ type: 'welcome', name }));
+      browsers.set(name, { sock, send, info: { kind: m.browser, version: m.version, since: new Date().toISOString() }, pending: new Map() });
+      return send({ type: 'welcome', name });
     }
     const p = name && browsers.get(name)?.pending.get(m.id);
     if (!p) return;
@@ -73,7 +73,6 @@ function onExtension(ws) {
     browsers.get(name).pending.delete(m.id);
     m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
   });
-  ws.on('close', () => name && drop(name, ws));
 }
 
 // ── MCP 도구 ─────────────────────────────────────────────
@@ -101,7 +100,7 @@ const BROWSER_TOOLS = {
 };
 
 function buildServer() {
-  const s = new McpServer({ name: 'gary-browser', version: '0.1.0' });
+  const s = new McpServer({ name: 'gary-browser', version: '0.2.0' });
 
   s.registerTool('list_browsers', { description: '연결된 브라우저 이름 목록과 맥 앱 조작 가능 여부' }, async () => ({
     content: [{
@@ -116,7 +115,7 @@ function buildServer() {
   s.registerTool('reload_extension', { description: '확장 코드를 고친 뒤 그 브라우저의 gary-browser 확장을 다시 불러온다(몇 초 뒤 다시 연결됨)', inputSchema: { browser: BROWSER } }, async ({ browser }) => {
     const pick = pickBrowser([...browsers.keys()], browser);
     if (pick.error) return err(pick.error);
-    browsers.get(pick.name).ws.send(JSON.stringify({ type: 'reload' }));
+    browsers.get(pick.name).send({ type: 'reload' });
     return { content: [{ type: 'text', text: `${pick.name} 확장을 다시 불러옵니다` }] };
   });
 
@@ -153,32 +152,20 @@ function buildServer() {
   return s;
 }
 
-// ── HTTP · WebSocket ─────────────────────────────────────
-const server = http.createServer(async (req, res) => {
-  if (new URL(req.url, 'http://x').pathname !== '/mcp') return res.writeHead(404).end();
-  const gate = httpAllowed(req.headers, TOKEN);
-  if (!gate.ok) return res.writeHead(403).end(`forbidden: ${gate.why}`);
-  if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
+// ── 입구 두 개 ───────────────────────────────────────────
+function listen(file, onConn) {
+  fs.rmSync(file, { force: true }); // 지난 실행이 남긴 소켓 파일
+  net.createServer(onConn).listen(file);
+}
+
+listen(EXT_SOCK, onExtension);
+
+// 에이전트 하나 = mcp.mjs 하나 = 연결 하나. 연결마다 MCP 서버를 따로 띄운다.
+listen(MCP_SOCK, (sock) => {
   const mcp = buildServer();
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  res.on('close', () => { transport.close(); mcp.close(); });
-  try {
-    await mcp.connect(transport);
-    await transport.handleRequest(req, res);
-  } catch (e) {
-    if (!res.headersSent) res.writeHead(500).end(String(e.message));
-  }
+  sock.on('error', () => {});
+  sock.on('close', () => mcp.close().catch(() => {}));
+  mcp.connect(new StdioServerTransport(sock, sock)).catch(() => sock.destroy());
 });
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 32 << 20 });
-server.on('upgrade', (req, socket, head) => {
-  if (new URL(req.url, 'http://x').pathname !== '/ext' || !wsAllowed(req.headers)) {
-    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-    return;
-  }
-  wss.handleUpgrade(req, socket, head, onExtension);
-});
-
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`gary-browser 중계기: http://127.0.0.1:${PORT}/mcp · 확장 ws://127.0.0.1:${PORT}/ext · 맥 앱 ${AGENT_DESKTOP ? '가능' : '불가'}`);
-});
+console.log(`${new Date().toISOString()} gary-browser 중계기: 에이전트 ${MCP_SOCK} · 확장 ${EXT_SOCK} · 맥 앱 ${AGENT_DESKTOP ? '가능' : '불가'}`);

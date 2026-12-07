@@ -1,11 +1,33 @@
 {
   "manifest_version": 3,
   "name": "gary-browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "내 맥의 AI 에이전트가 이 브라우저를 조작하게 잇습니다. 내 맥 밖으로는 연결하지 않습니다.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA+AdZGOl85uxaQbCJSHPoghZUIjnW20tcIwLrOalkcr9kjuDYMd0j5SXTSVLz+hFbkh5oBeFjGN2Jdq7OH7U/Dw/HPKYfPayPdX+NCzgCrvRO09qz71g0FU/FPg/pWdPVK7ZVZthVDtEnKIpDR/Jz+edonWV/ve4q8+9lPXDJwg38GSPnOdXorSLYBH6A5K39ft1SlkcDeYd2V9Xws98NQHCLtQdUUXalzcvAPf5omBzBesYQ5UhCR5ijbg77oRhbzCwq9iTLDvhBgPYSV/SFD613+rRAizN2Qc0VtdvmfvmofCZX+M5sBBGtovG7gRkY0ByIXvtVx/ybduEjLQ4zpwIDAQAB",
   "minimum_chrome_version": "116",
-  "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],
-  "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html", "default_title": "gary-browser" }
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "gary-browser",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
 }
