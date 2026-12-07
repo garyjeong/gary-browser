@@ -1,0 +1,20 @@
+{
+  "name": "gary-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "로컬 전용: AI 에이전트(Claude Code·Codex)가 내 브라우저와 맥 앱을 이름으로 골라 조작하게 잇는 MCP 중계기",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  }
+}
