@@ -60,7 +60,7 @@ test('맥 앱: 대상 고르는 길을 빠짐없이 꺼낸다', () => {
   assert.match(macPlan(['permissions', '--guide']).refuse, /--guide/);
   assert.match(macPlan(['screenshot', '--app', 'Finder', '/Users/x/.zshrc']).refuse, /경로/);
   assert.match(macPlan(['snapshot', '--app', 'Notes', '--trace', '/tmp/t']).refuse, /--trace/);
-  assert.deepEqual(macPlan(['launch', '--timeout', '5000', 'com.apple.Passwords']).apps, ['5000', 'com.apple.Passwords']);
+  assert.deepEqual(macPlan(['launch', '--timeout', '5000', 'com.apple.Passwords']).apps, ['com.apple.Passwords']); // 값 칸은 건너뛴다
   assert.deepEqual(macPlan(['drag', '--headed', '--from-xy', '10,20', '--to-xy=30,40']).points, [[10, 20], [30, 40]]);
   assert.deepEqual(macPlan(['mouse-wheel', '--x', '5', '--y', '6', '--dy', '3']).points, [[5, 6]]);
   assert.match(macPlan(['mouse-click', '--headed', '--xy', 'abc']).refuse, /좌표/);
@@ -104,4 +104,22 @@ test('맥 앱: 검토하지 않은 플래그 · 빈 대상 값 · 알림 · 붙�
   assert.deepEqual(macPlan(['get', '@S2IQX:e1']).snaps, ['S2IQX']);
   assert.deepEqual(macPlan(['mouse-wheel', '--headed', '--x', '5', '--y', '6', '--dy', '-3']).points, [[5, 6]]); // 음수 값은 플래그가 아니다
   assert.deepEqual(macPlan(['move-window', '--app', 'Notes', '--x', '-100', '--y', '50']).points, []); // 창 위치는 좌표 대상이 아니다
+});
+
+test('맥 앱: 명령 이름과 ref 는 agent-desktop 이 읽는 자리에서만 센다', () => {
+  // 첫 칸에 전역 플래그를 두면 agent-desktop 은 다음 낱말을 명령으로 읽는다 → 막은 명령 · 플래그를 비켜 가지 못하게
+  assert.match(macPlan(['--headed', 'list-notifications', '--app', 'Messages']).refuse, /첫 칸/);
+  assert.match(macPlan(['--trace', '/tmp/t.jsonl', 'snapshot', '--app', 'Notes']).refuse, /첫 칸/);
+  assert.match(macPlan(['constructor']).refuse, /첫 칸/);
+  // 글자 값 안의 ref 꼴로 대상이 있는 척하지 못하게
+  assert.match(macPlan(['snapshot', '-w', 'statictext:@s1:e2']).refuse, /ref 는 명령 첫 칸/);
+  assert.match(macPlan(['find', '--app', 'Notes', '--text', '@s1:e2', '-w', 'button:OK']).refuse, /ref 는 명령 첫 칸/);
+  assert.match(macPlan(['type', '@s1:e2', '보낼 글 @s9:e1']).refuse, /ref 는 명령 첫 칸/);
+  assert.match(macPlan(['press', '@s1:e2']).refuse, /ref 는 명령 첫 칸/); // ref 를 받지 않는 명령
+  assert.match(macPlan(['snapshot', '--root', 'abc']).refuse, /ref 만/);
+  // ref 를 받는 자리
+  assert.deepEqual(macPlan(['drag', '--headed', '--from', '@s1:e2', '--to=@s3:e4']).snaps, ['s1', 's3']);
+  assert.deepEqual(macPlan(['wait', '--count', '2', '--element', '@s1:e2']).snaps, ['s1']); // wait 의 --count 는 값을 받는다
+  assert.deepEqual(macPlan(['find', '--count', '--app', 'Notes']).apps, ['Notes']); // find 의 --count 는 값이 없다
+  assert.equal(macPlan(['snapshot', '--root', '@s1:e2', '-w', 'button:OK']).refuse, undefined);
 });
