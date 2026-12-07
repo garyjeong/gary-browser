@@ -1,6 +1,7 @@
 // gary-browser 확장: 내 맥의 중계기에 붙어, 받은 도구 호출을 디버거(CDP)로 이 브라우저에서 실행한다.
 let lastTab = null;
 const attached = new Set();
+const ownTabs = new Set(); // open 이 새로 만든 탭. 번호 없이 close 하면 이 탭만 닫는다
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const kind = () => (navigator.userAgentData?.brands || []).some((b) => /brave/i.test(b.brand)) ? '브레이브' : '크롬';
@@ -35,10 +36,16 @@ async function connect() {
   const { paused } = await chrome.storage.local.get('paused');
   if (paused || port) return;
   const p = (port = chrome.runtime.connectNative(HOST));
-  let welcomed = false;
+  let welcomed = false, rejected = false;
   p.onMessage.addListener(async (m) => {
     if (m.type === 'welcome') { welcomed = true; return setStatus({ state: 'connected', name: m.name }); }
-    if (m.type === 'error') return setStatus({ state: 'error', message: m.message });
+    if (m.type === 'error') {
+      // 이름이 겹쳐 거절당함 → 연결을 닫아 두고 30초 알람이 다시 붙인다(상대가 끊기면 저절로 붙음). 팝업에는 오류를 남긴다.
+      rejected = true;
+      if (port === p) port = null;
+      p.disconnect();
+      return setStatus({ state: 'error', message: m.message });
+    }
     if (m.type === 'reload') return chrome.runtime.reload();
     const args = m.args || {};
     try {
@@ -52,6 +59,7 @@ async function connect() {
   });
   p.onDisconnect.addListener(() => {
     const why = chrome.runtime.lastError?.message || '';
+    if (rejected) return;
     if (port === p) port = null;
     setStatus({ state: 'closed', message: /not found/i.test(why) ? '다리 프로그램이 등록되지 않았습니다 · 설치 스크립트를 돌리세요' : '' });
     if (welcomed) setTimeout(connect, 3000);
@@ -73,7 +81,7 @@ connect();
 
 // ── 디버거 · 탭 ────────────────────────────────────────
 chrome.debugger.onDetach.addListener(({ tabId }) => attached.delete(tabId));
-chrome.tabs.onRemoved.addListener((id) => { attached.delete(id); if (lastTab === id) lastTab = null; });
+chrome.tabs.onRemoved.addListener((id) => { attached.delete(id); ownTabs.delete(id); if (lastTab === id) lastTab = null; });
 
 async function cdp(tabId, method, params) {
   if (!attached.has(tabId)) {
@@ -162,6 +170,14 @@ async function press(tabId, key) {
   await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
+// 웹 주소만 연다. file · chrome · javascript 같은 주소는 거부하고, 스킴이 없으면 https:// 를 붙인다.
+function webUrl(raw) {
+  const url = String(raw || '').trim();
+  const full = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url) ? url : `https://${url}`; // localhost:3000 의 「:3000」은 포트
+  if (!/^https?:\/\//i.test(full)) throw new Error(`웹 주소(http · https)만 열 수 있습니다: ${url.slice(0, 80)}`);
+  return full;
+}
+
 // ── 도구: 이름은 중계기의 MCP 도구 이름과 같다 ─────────────
 const TOOLS = {
   async tabs() {
@@ -169,8 +185,9 @@ const TOOLS = {
     return { text: all.map((t) => `${t.id}${t.active ? ' *' : ''} ${t.title} — ${t.url}`).join('\n') };
   },
   async open({ url, tabId }) {
+    url = webUrl(url);
     let t = tabId ? await chrome.tabs.update(tabId, { url }) : await chrome.tabs.create({ url, active: false });
-    if (!tabId) await intoAiGroup(t.id);
+    if (!tabId) { ownTabs.add(t.id); await intoAiGroup(t.id); }
     lastTab = t.id;
     await sleep(300);
     await waitLoad(t.id);
@@ -236,7 +253,9 @@ const TOOLS = {
     return { text: typeof v === 'string' ? v : JSON.stringify(v, null, 1) ?? 'undefined' };
   },
   async close(a) {
-    await chrome.tabs.remove(await tabOf(a));
+    const id = await tabOf(a);
+    if (a.tabId == null && !ownTabs.has(id)) throw new Error('이 탭은 에이전트가 연 탭이 아닙니다. 닫으려면 tabId 를 적으세요');
+    await chrome.tabs.remove(id);
     return { text: '닫았습니다' };
   },
 };

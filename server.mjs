@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { HOME, MCP_SOCK, EXT_SOCK, pickBrowser, macBlocked } from './lib.mjs';
+import { HOME, MCP_SOCK, EXT_SOCK, pickBrowser, blockedApp, readOnlyApp, READ_CMDS, sameApp, macPlan } from './lib.mjs';
 
 process.umask(0o077); // 이 프로세스가 만드는 파일 · 소켓은 내 계정만
 fs.mkdirSync(HOME, { recursive: true });
@@ -25,10 +25,15 @@ const log = (tool, target, ok, t0) =>
 const browsers = new Map(); // 이름 → { sock, send, info, pending }
 let seq = 0;
 
+// 크롬은 다리→확장 메시지가 1MB 를 넘으면 연결을 끊는다(그 브라우저의 다른 호출까지 다 실패). 보내기 전에 거른다.
+const TO_CHROME_MAX = 1_000_000;
+
 function call(name, tool, args, timeoutMs = 60_000) {
   const b = browsers.get(name);
   return new Promise((resolve, reject) => {
     const id = ++seq;
+    const size = Buffer.byteLength(JSON.stringify({ id, tool, args }));
+    if (size > TO_CHROME_MAX) return reject(new Error(`${tool} 인자가 너무 큽니다(${size}바이트, 브라우저로 보낼 수 있는 것은 1MB 아래). 나눠서 보내세요`));
     const timer = setTimeout(() => {
       b.pending.delete(id);
       reject(new Error(`${name}: ${tool} 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다`));
@@ -57,6 +62,7 @@ function onExtension(sock) {
   readline.createInterface({ input: sock }).on('line', (line) => {
     let m;
     try { m = JSON.parse(line); } catch { return; }
+    if (!m || typeof m !== 'object') return; // null · 숫자 한 줄로 중계기가 죽지 않게
     if (m.type === 'hello') {
       const want = String(m.name || '').trim().slice(0, 40);
       const taken = browsers.get(want);
@@ -64,7 +70,9 @@ function onExtension(sock) {
       if (taken && taken.sock !== sock) return send({ type: 'error', message: `「${want}」 이름을 다른 브라우저가 쓰고 있습니다` });
       if (name && name !== want) drop(name, sock);
       name = want;
-      browsers.set(name, { sock, send, info: { kind: m.browser, version: m.version, since: new Date().toISOString() }, pending: new Map() });
+      const info = { kind: m.browser, version: m.version, since: taken?.info.since || new Date().toISOString() };
+      if (taken) taken.info = info; // 같은 연결이 같은 이름으로 다시 인사 → 진행 중인 호출은 그대로 둔다
+      else browsers.set(name, { sock, send, info, pending: new Map() });
       return send({ type: 'welcome', name });
     }
     const p = name && browsers.get(name)?.pending.get(m.id);
@@ -87,7 +95,7 @@ const TAB = z.number().int().optional().describe('탭 번호. 생략하면 이 �
 
 const BROWSER_TOOLS = {
   tabs: ['열린 탭 목록(번호 · 제목 · 주소). * 는 사용자가 보고 있는 탭', {}],
-  open: ['주소를 연다. tabId 가 없으면 사용자가 보던 탭은 그대로 두고 「AI」 묶음에 새 탭을 뒤에 연다', { url: z.string(), tabId: TAB }],
+  open: ['웹 주소(http · https)를 연다. 스킴이 없으면 https:// 를 붙인다. tabId 가 없으면 사용자가 보던 탭은 그대로 두고 「AI」 묶음에 새 탭을 뒤에 연다', { url: z.string(), tabId: TAB }],
   read: ['페이지 글 전체를 읽는다(주소 · 제목 · 본문)', { tabId: TAB }],
   snapshot: ['누를 수 있는 요소 목록을 ref(e1, e2 …)와 함께 돌려준다. click · type 전에 쓴다', { tabId: TAB }],
   click: ['ref(snapshot) 또는 화면 좌표를 누른다(사람이 누른 것과 같은 입력)', { tabId: TAB, ref: z.string().optional(), x: z.number().optional(), y: z.number().optional() }],
@@ -96,7 +104,7 @@ const BROWSER_TOOLS = {
   scroll: ['페이지를 스크롤한다. dy 양수면 아래로(기본 600)', { tabId: TAB, dy: z.number().optional() }],
   screenshot: ['탭 화면 사진(JPEG)', { tabId: TAB }],
   eval: ['페이지에서 자바스크립트 식을 실행하고 값을 돌려준다', { tabId: TAB, expression: z.string() }],
-  close: ['탭을 닫는다', { tabId: TAB }],
+  close: ['탭을 닫는다. tabId 를 생략하면 에이전트가 open 으로 연 탭만 닫는다', { tabId: TAB }],
 };
 
 function buildServer() {
@@ -137,19 +145,80 @@ function buildServer() {
 
   if (AGENT_DESKTOP) {
     s.registerTool('mac', {
-      description: '이 맥의 앱을 agent-desktop 으로 조작한다. args 는 명령 인자 배열(예: ["snapshot","--app","Calculator"]). 처음이면 ["skills","get","desktop"] 로 사용법을 읽을 것. 비밀번호 · 키체인 · 시스템 설정 앱은 막혀 있다',
+      description: '이 맥의 앱을 agent-desktop 으로 조작한다. args 는 명령 인자 배열(예: ["snapshot","--app","Calculator","-i"]). 처음이면 ["skills","get","desktop"] 로 사용법을 읽을 것. ref 는 이 도구로 찍은 snapshot · find 의 것만 쓸 수 있고 batch 는 막혀 있다. 비밀번호 · 키체인 · 시스템 설정 · 비밀번호 관리자 앱은 실제 대상 앱을 확인해 막고, 터미널 · 스크립트 · 편집기 · Claude · Codex 앱은 읽기만 허용한다. 클립보드 · 알림 읽기와 파일을 쓰는 플래그도 막혀 있다',
       inputSchema: { args: z.array(z.string()).min(1) },
     }, async ({ args }) => {
-      const hit = macBlocked(args);
-      if (hit) return err(`막힌 앱이라 조작하지 않습니다: ${hit}`);
       const t0 = Date.now();
-      return new Promise((resolve) => execFile(AGENT_DESKTOP, args, { timeout: 60_000, maxBuffer: 16 << 20 }, (e, out, errOut) => {
-        log('mac', 'this-mac', !e, t0);
-        resolve(e ? err(String(errOut || out || e.message).slice(0, 8000)) : { content: [{ type: 'text', text: out.slice(0, 200_000) }] });
-      }));
+      const check = await macCheck(args).catch((e) => ({ refuse: `대상 앱을 확인하지 못해 실행하지 않습니다: ${e.message}` }));
+      if (check.refuse) { log(`mac ${args[0]}`, 'refused', false, t0); return err(check.refuse); }
+      const r = await agentDesktop(args);
+      log(`mac ${args[0]}`, check.app || 'this-mac', r.ok, t0); // 명령 이름과 대상 앱만. 입력 글자는 남기지 않는다
+      if (!r.ok) return err(String(r.errOut || r.out || r.error).slice(0, 8000));
+      // 맨 앞 앱이 그 사이 바뀌었을 수 있어, 결과에 적힌 앱을 한 번 더 본다. 막힌 앱의 화면 내용은 돌려주지 않는다.
+      let data; try { data = JSON.parse(r.out).data; } catch {}
+      if (blockedApp(data?.app)) return err(`막힌 앱(${data.app})의 결과라 돌려주지 않습니다`);
+      if (data?.snapshot_id) remember(data.snapshot_id, data.app || check.app);
+      return { content: [{ type: 'text', text: r.out.slice(0, 200_000) }] };
     });
   }
   return s;
+}
+
+// ── 맥 앱(agent-desktop) ─────────────────────────────────
+const agentDesktop = (args) => new Promise((resolve) => execFile(AGENT_DESKTOP, args, { timeout: 60_000, maxBuffer: 16 << 20 },
+  (e, out, errOut) => resolve({ ok: !e, out, errOut, error: e?.message })));
+async function adList(cmd) {
+  const r = await agentDesktop([cmd]);
+  const d = JSON.parse(r.out);
+  if (!d.ok) throw new Error(`${cmd} 실패`);
+  return d.data;
+}
+
+// 이 도구로 찍은 스냅샷 id → 앱. ref(@id:eN)는 여기 있는 것만 받는다(다른 길로 찍은 막힌 앱의 ref 를 막으려고).
+// ponytail: 중계기를 다시 켜면 비워진다 → snapshot 을 다시 하면 된다.
+const snapApps = new Map();
+function remember(id, app) {
+  snapApps.set(id, app);
+  if (snapApps.size > 500) snapApps.delete(snapApps.keys().next().value);
+}
+
+// 실행 전에 실제로 손댈 앱을 풀어 막힌 앱인지 본다. 대상을 모르면 실행하지 않는다.
+async function macCheck(args) {
+  const p = macPlan(args);
+  if (p.refuse) return p;
+  const names = [];
+  for (const id of p.snaps) {
+    if (!snapApps.has(id)) return { refuse: `@${id} 는 이 도구로 찍은 스냅샷이 아닙니다. snapshot 을 다시 하세요` };
+    names.push(snapApps.get(id));
+  }
+  if (p.apps.length || p.pids.length || p.windows.length || p.points.length || p.frontmost) {
+    const { apps } = await adList('list-apps');
+    const wins = p.windows.length || p.points.length || p.frontmost ? await adList('list-windows') : [];
+    const ofPid = (pid) => apps.filter((a) => String(a.pid) === String(pid)).flatMap((a) => [a.name, a.bundle_id]);
+    for (const v of p.apps) names.push(v, ...apps.filter((a) => sameApp(a.name, v) || sameApp(a.bundle_id, v)).flatMap((a) => [a.name, a.bundle_id]));
+    for (const v of p.pids) names.push(...ofPid(v));
+    for (const id of p.windows) {
+      const w = wins.find((x) => x.id === id);
+      if (!w) return { refuse: `창 ${id} 를 찾지 못했습니다. list-windows 로 다시 확인하세요` };
+      names.push(w.app_name, ...ofPid(w.pid));
+    }
+    // 좌표 입력은 그 점을 덮는 보이는 창 전부를 본다(겹친 창 순서는 모르므로 넓게 막는다).
+    for (const [x, y] of p.points) {
+      const over = wins.filter((w) => w.visible && x >= w.bounds.x && x < w.bounds.x + w.bounds.width && y >= w.bounds.y && y < w.bounds.y + w.bounds.height);
+      if (!over.length) return { refuse: `(${x}, ${y}) 를 덮는 창이 없습니다. 창 위 좌표만 누를 수 있습니다` };
+      for (const w of over) names.push(w.app_name, ...ofPid(w.pid));
+    }
+    if (p.frontmost) {
+      const f = wins.find((w) => w.is_focused);
+      if (!f) return { refuse: '맨 앞 앱을 알 수 없습니다. --app 으로 대상 앱을 적으세요' };
+      names.push(f.app_name, ...ofPid(f.pid));
+    }
+  }
+  const hit = blockedApp(...names);
+  if (hit) return { refuse: `막힌 앱이라 조작하지 않습니다: ${hit}` };
+  const ro = !READ_CMDS.has(args[0]) && readOnlyApp(...names);
+  if (ro) return { refuse: `읽기만 허용한 앱이라 ${args[0]} 는 하지 않습니다: ${ro}` };
+  return { app: names[0] };
 }
 
 // ── 입구 두 개 ───────────────────────────────────────────
