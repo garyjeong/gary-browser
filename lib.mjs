@@ -38,6 +38,15 @@ export function pickBrowser(names, wanted) {
   return { error: `브라우저가 ${names.length}개 연결돼 있습니다(${names.join(', ')}). 어느 브라우저인지 사용자에게 묻고 browser 에 이름을 넣으세요.` };
 }
 
+// tabId 를 생략한 호출에 채울 탭. 마지막 탭은 에이전트 연결마다 따로 기억한다(여러 에이전트가 한 브라우저를 같이 쓴다).
+// 번호 없는 close 는 이 연결이 새로 연 탭일 때만 채운다(사용자 탭을 마지막 탭으로 열었다가 닫아 버리지 않게).
+export function tabFor(tool, tabId, last, mine) {
+  if (tabId != null || tool === 'tabs' || tool === 'open') return {};
+  if (last == null) return { error: '탭 번호가 없습니다. open 으로 탭을 먼저 열거나 tabs 로 번호를 확인해 tabId 를 적으세요' };
+  if (tool === 'close' && !mine?.has(last)) return { error: '마지막 탭은 이 에이전트가 새로 연 탭이 아닙니다. 닫으려면 tabId 를 적으세요' };
+  return { tabId: last };
+}
+
 // 맥 앱 막기: 인자 글자가 아니라 「실제로 손댈 앱」의 이름 · 번들 ID 로 판단한다.
 // 띄어쓰기 · 점 · 대소문자를 지우고 비교해 「System Settings」 · com.apple.systempreferences · 「시스템 설정」을 같이 잡는다.
 const BLOCK = ['keychain', '키체인', 'passwords', '암호', 'systemsettings', 'systempreferences', '시스템설정', '시스템환경설정',

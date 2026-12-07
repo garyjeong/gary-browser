@@ -1,7 +1,7 @@
 // node --test : 크롬 메시지 틀 · 브라우저 고르기 · 막힌 앱
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frame, unframe, pickBrowser, blockedApp, readOnlyApp, macPlan } from './lib.mjs';
+import { frame, unframe, pickBrowser, tabFor, blockedApp, readOnlyApp, macPlan } from './lib.mjs';
 
 test('크롬 메시지 틀: 나뉘어 와도, 붙어 와도 메시지 단위로 꺼낸다', () => {
   const a = frame(JSON.stringify({ type: 'hello', name: '크롬' }));
@@ -22,6 +22,16 @@ test('브라우저 고르기: 여럿이면 짐작하지 않는다', () => {
   assert.match(pickBrowser(['크롬', '브레이브'], undefined).error, /사용자에게 묻고/);
   assert.deepEqual(pickBrowser(['크롬', '브레이브'], '브레이브'), { name: '브레이브' });
   assert.match(pickBrowser(['크롬'], '없는 이름').error, /없습니다/);
+});
+
+test('탭 채우기: 마지막 탭은 연결마다, 번호 없는 close 는 자기가 연 탭만', () => {
+  assert.deepEqual(tabFor('read', 7, 3, new Set([3])), {}); // 번호를 적으면 그대로
+  assert.deepEqual(tabFor('open', undefined, 3, new Set()), {}); // 새 탭
+  assert.deepEqual(tabFor('tabs', undefined, undefined, undefined), {});
+  assert.deepEqual(tabFor('click', undefined, 3, new Set()), { tabId: 3 });
+  assert.match(tabFor('read', undefined, undefined, undefined).error, /탭 번호가 없습니다/);
+  assert.deepEqual(tabFor('close', undefined, 3, new Set([3])), { tabId: 3 });
+  assert.match(tabFor('close', undefined, 3, new Set([5])).error, /tabId 를 적으세요/); // 사용자 탭을 open 으로 바꾼 경우
 });
 
 test('맥 앱: 이름 · 번들 ID · 한국어 이름으로 막고, 다른 앱은 통과', () => {

@@ -8,7 +8,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { HOME, MCP_SOCK, EXT_SOCK, pickBrowser, blockedApp, readOnlyApp, READ_CMDS, sameApp, macPlan } from './lib.mjs';
+import { HOME, MCP_SOCK, EXT_SOCK, pickBrowser, tabFor, blockedApp, readOnlyApp, READ_CMDS, sameApp, macPlan } from './lib.mjs';
 
 process.umask(0o077); // 이 프로세스가 만드는 파일 · 소켓은 내 계정만
 fs.mkdirSync(HOME, { recursive: true });
@@ -41,7 +41,7 @@ function call(name, tool, args, timeoutMs = 60_000) {
     if (size > TO_CHROME_MAX) return reject(new Error(`${tool} 인자가 너무 큽니다(${size}바이트, 브라우저로 보낼 수 있는 것은 1MB 아래). 나눠서 보내세요`));
     const timer = setTimeout(() => {
       b.pending.delete(id);
-      reject(new Error(`${name}: ${tool} 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다`));
+      reject(new Error(`${name}: ${tool} 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다. 브라우저에서는 실행됐을 수 있으니 결과를 확인한 뒤 다시 부르세요`));
     }, timeoutMs);
     b.pending.set(id, { resolve, reject, timer });
     b.send({ id, tool, args });
@@ -96,24 +96,27 @@ const toContent = (r) =>
     : { content: [{ type: 'text', text: typeof r?.text === 'string' ? r.text : JSON.stringify(r) }] };
 
 const BROWSER = z.string().optional().describe('브라우저 이름(list_browsers). 하나만 연결돼 있으면 생략. 여럿인데 어느 것인지 모르면 사용자에게 물어볼 것');
-const TAB = z.number().int().optional().describe('탭 번호. 생략하면 이 브라우저에서 마지막으로 연 탭');
+const TAB = z.number().int().optional().describe('탭 번호. 생략하면 이 에이전트가 이 브라우저에서 마지막으로 open 한 탭');
+const DIALOG = z.enum(['accept', 'dismiss']).optional().describe('이 동작으로 확인 · 경고 창이 뜨면 할 일. 기본은 취소(dismiss). 되돌릴 수 없는 일을 수락하기 전에는 사용자에게 먼저 물을 것');
 
 const BROWSER_TOOLS = {
   tabs: ['열린 탭 목록(번호 · 제목 · 주소). * 는 사용자가 보고 있는 탭', {}],
   open: ['웹 주소(http · https)를 연다. 스킴이 없으면 https:// 를 붙인다. tabId 가 없으면 사용자가 보던 탭은 그대로 두고 「AI」 묶음에 새 탭을 뒤에 연다', { url: z.string(), tabId: TAB }],
   read: ['페이지 글 전체를 읽는다(주소 · 제목 · 본문)', { tabId: TAB }],
-  snapshot: ['누를 수 있는 요소 목록을 ref(e1, e2 …)와 함께 돌려준다. click · type 전에 쓴다', { tabId: TAB }],
-  click: ['ref(snapshot) 또는 화면 좌표를 누른다(사람이 누른 것과 같은 입력)', { tabId: TAB, ref: z.string().optional(), x: z.number().optional(), y: z.number().optional() }],
-  type: ['글자를 입력한다. ref 를 주면 그 칸을 먼저 누른다. submit 이면 끝에 Enter', { tabId: TAB, text: z.string(), ref: z.string().optional(), submit: z.boolean().optional() }],
-  key: ['키 하나를 누른다: Enter Tab Escape Backspace Delete Space ArrowUp/Down/Left/Right PageUp PageDown Home End', { tabId: TAB, key: z.string() }],
+  snapshot: ['누를 수 있는 요소 목록을 ref(s1:e1 …)와 함께 돌려준다. click · type 전에 쓴다. ref 는 최근 다섯 스냅샷 것까지, 페이지가 새로 열리면 다시 찍는다', { tabId: TAB }],
+  click: ['ref(snapshot) 또는 화면 좌표를 누른다(사람이 누른 것과 같은 입력). ref 자리를 다른 요소가 덮고 있으면 누르지 않는다', { tabId: TAB, ref: z.string().optional(), x: z.number().optional(), y: z.number().optional(), dialog: DIALOG }],
+  type: ['글자를 입력한다. ref 를 주면 그 칸을 먼저 누른다. submit 이면 끝에 Enter', { tabId: TAB, text: z.string(), ref: z.string().optional(), submit: z.boolean().optional(), dialog: DIALOG }],
+  key: ['키 하나를 누른다: Enter Tab Escape Backspace Delete Space ArrowUp/Down/Left/Right PageUp PageDown Home End', { tabId: TAB, key: z.string(), dialog: DIALOG }],
   scroll: ['페이지를 스크롤한다. dy 양수면 아래로(기본 600)', { tabId: TAB, dy: z.number().optional() }],
   screenshot: ['탭 화면 사진(JPEG)', { tabId: TAB }],
   eval: ['페이지에서 자바스크립트 식을 실행하고 값을 돌려준다', { tabId: TAB, expression: z.string() }],
-  close: ['탭을 닫는다. tabId 를 생략하면 에이전트가 open 으로 연 탭만 닫는다', { tabId: TAB }],
+  close: ['탭을 닫는다. tabId 를 생략하면 이 에이전트가 open 으로 새로 연 마지막 탭만 닫는다', { tabId: TAB }],
 };
 
 function buildServer() {
   const s = new McpServer({ name: 'gary-browser', version: '0.2.0' });
+  const lastTab = new Map(); // 브라우저 이름 → 이 연결(에이전트)이 마지막으로 open 한 탭
+  const mine = new Map(); // 브라우저 이름 → 이 연결이 새로 연 탭들
 
   s.registerTool('list_browsers', { description: '연결된 브라우저 이름 목록과 맥 앱 조작 가능 여부' }, async () => ({
     content: [{
@@ -136,10 +139,18 @@ function buildServer() {
     s.registerTool(tool, { description, inputSchema: { browser: BROWSER, ...shape } }, async ({ browser, ...args }) => {
       const pick = pickBrowser([...browsers.keys()], browser);
       if (pick.error) return err(pick.error);
+      const fill = tabFor(tool, args.tabId, lastTab.get(pick.name), mine.get(pick.name));
+      if (fill.error) return err(fill.error);
       const t0 = Date.now();
       try {
-        const r = await call(pick.name, tool, args);
+        const r = await call(pick.name, tool, { ...args, ...fill });
         log(tool, pick.name, true, t0);
+        const id = fill.tabId ?? args.tabId;
+        if (tool === 'open' && r?.tabId != null) {
+          lastTab.set(pick.name, r.tabId);
+          if (args.tabId == null) mine.set(pick.name, (mine.get(pick.name) || new Set()).add(r.tabId));
+        }
+        if (tool === 'close') { mine.get(pick.name)?.delete(id); if (lastTab.get(pick.name) === id) lastTab.delete(pick.name); }
         return toContent(r);
       } catch (e) {
         log(tool, pick.name, false, t0);
@@ -158,7 +169,7 @@ function buildServer() {
       if (check.refuse) { log(`mac ${args[0]}`, 'refused', false, t0); return err(check.refuse); }
       const r = await agentDesktop(args);
       log(`mac ${args[0]}`, check.names[0] || 'this-mac', r.ok, t0); // 명령 이름과 대상 앱만. 입력 글자는 남기지 않는다
-      if (!r.ok) return err(String(r.errOut || r.out || r.error).slice(0, 8000));
+      if (!r.ok) { const e = String(r.errOut || r.out || r.error); return err(e.length > 8000 ? `${e.slice(0, 8000)}\n… ${e.length}자 중 8000자만` : e); }
       let data; try { data = JSON.parse(r.out).data; } catch {}
       // 맨 앞 앱을 읽었는데 결과에 앱 이름이 없으면 무엇을 읽었는지 확인할 수 없다 → 돌려주지 않는다.
       if (check.front && !data?.app) return err('맨 앞 앱을 읽은 결과에 앱 이름이 없어 돌려주지 않습니다. --app 으로 대상을 적으세요');
@@ -172,7 +183,17 @@ function buildServer() {
       if (blockedApp(...owner)) return err(`막힌 앱(${data?.app})의 결과라 돌려주지 않습니다`);
       // ref 를 쓸 때 이 이름 · 번들 ID 전부로 다시 판단한다(VS Code 처럼 이름 「Code」 에는 막을 낱말이 없고 번들 ID 에만 있는 앱이 있다).
       if (data?.snapshot_id && owner.length) remember(data.snapshot_id, owner);
-      return { content: [{ type: 'text', text: r.out.slice(0, 200_000) }] };
+      // 화면 사진은 base64 글로 오므로 그림으로 돌려준다. 긴 결과는 잘렸다고 밝힌다(조용히 잘라 깨진 JSON 을 성공으로 돌려주지 않게).
+      const content = [];
+      let out = r.out;
+      const b64 = typeof data?.image === 'string' ? data.image : typeof data?.base64 === 'string' ? data.base64 : typeof data?.data === 'string' ? data.data : null;
+      if (b64) {
+        content.push({ type: 'image', data: b64, mimeType: 'image/png' });
+        out = out.replace(b64, `(그림 ${Math.round(b64.length * 0.75 / 1024)}KB 따로)`);
+      }
+      const MAX = 200_000;
+      content.push({ type: 'text', text: out.length > MAX ? `${out.slice(0, MAX)}\n\n… ${out.length}자 중 ${MAX}자만 보냈습니다(JSON 이 잘림). --max-depth · --root · find 로 좁히세요` : out });
+      return { content };
     });
   }
   return s;
@@ -242,8 +263,15 @@ async function macCheck(args) {
 }
 
 // ── 입구 두 개 ───────────────────────────────────────────
+// 같은 소켓에서 다른 중계기가 살아 있으면 끝낸다(지우면 연결이 두 중계기로 갈라져 브라우저가 없는 것처럼 보인다).
+const alive = (file) => new Promise((resolve) => {
+  const c = net.connect(file).on('connect', () => { c.destroy(); resolve(true); }).on('error', () => resolve(false));
+});
+for (const file of [EXT_SOCK, MCP_SOCK]) {
+  if (await alive(file)) { console.error(`다른 중계기가 이미 ${file} 에서 돌고 있어 끝냅니다`); process.exit(1); }
+}
 function listen(file, onConn) {
-  fs.rmSync(file, { force: true }); // 지난 실행이 남긴 소켓 파일
+  fs.rmSync(file, { force: true }); // 지난 실행이 남긴 소켓 파일(위에서 아무도 안 받는 것을 확인함)
   net.createServer(onConn).listen(file);
 }
 
