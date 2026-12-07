@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -15,6 +15,11 @@ fs.mkdirSync(HOME, { recursive: true });
 fs.chmodSync(HOME, 0o700);
 const LOG = path.join(HOME, 'activity.jsonl');
 const AGENT_DESKTOP = ['/opt/homebrew/bin/agent-desktop', '/usr/local/bin/agent-desktop'].find((p) => fs.existsSync(p));
+// 맥 앱 막기는 agent-desktop 1.0.2 의 명령 · 플래그 60개를 모두 읽고 짰다. 판이 바뀌면 새 플래그가 대상을 고를 수 있으니
+// 규칙을 다시 보기 전까지 mac 도구는 아무것도 실행하지 않는다. 다시 봤으면 이 값을 올린다.
+const AD_REVIEWED = '1.0.2';
+let AD_VERSION = null;
+try { AD_VERSION = AGENT_DESKTOP && String(execFileSync(AGENT_DESKTOP, ['--version'], { timeout: 10_000 })).trim().split(/\s+/).pop(); } catch {}
 
 // 활동 기록: 도구 이름·대상·성공 여부·시각만. 인자 값(입력한 글자·주소)은 남기지 않는다.
 // ponytail: 파일이 계속 자란다. 커지면 날짜별 파일이나 크기 제한으로 바꾼다.
@@ -152,12 +157,21 @@ function buildServer() {
       const check = await macCheck(args).catch((e) => ({ refuse: `대상 앱을 확인하지 못해 실행하지 않습니다: ${e.message}` }));
       if (check.refuse) { log(`mac ${args[0]}`, 'refused', false, t0); return err(check.refuse); }
       const r = await agentDesktop(args);
-      log(`mac ${args[0]}`, check.app || 'this-mac', r.ok, t0); // 명령 이름과 대상 앱만. 입력 글자는 남기지 않는다
+      log(`mac ${args[0]}`, check.names[0] || 'this-mac', r.ok, t0); // 명령 이름과 대상 앱만. 입력 글자는 남기지 않는다
       if (!r.ok) return err(String(r.errOut || r.out || r.error).slice(0, 8000));
-      // 맨 앞 앱이 그 사이 바뀌었을 수 있어, 결과에 적힌 앱을 한 번 더 본다. 막힌 앱의 화면 내용은 돌려주지 않는다.
       let data; try { data = JSON.parse(r.out).data; } catch {}
-      if (blockedApp(data?.app)) return err(`막힌 앱(${data.app})의 결과라 돌려주지 않습니다`);
-      if (data?.snapshot_id) remember(data.snapshot_id, data.app || check.app);
+      // 맨 앞 앱을 읽었는데 결과에 앱 이름이 없으면 무엇을 읽었는지 확인할 수 없다 → 돌려주지 않는다.
+      if (check.front && !data?.app) return err('맨 앞 앱을 읽은 결과에 앱 이름이 없어 돌려주지 않습니다. --app 으로 대상을 적으세요');
+      // 결과에 적힌 앱이 실행 전에 푼 대상과 다르면(맨 앞 앱이 그 사이 바뀜) 그 앱의 이름 · 번들 ID 를 다시 찾아 한 번 더 본다.
+      let owner = check.names;
+      if (data?.app && !owner.some((n) => sameApp(n, data.app))) {
+        const apps = (await adList('list-apps').catch(() => null))?.apps;
+        if (!apps) return err('결과에 적힌 앱을 확인하지 못해 돌려주지 않습니다');
+        owner = [...owner, data.app, ...apps.filter((a) => sameApp(a.name, data.app)).flatMap((a) => [a.name, a.bundle_id])];
+      }
+      if (blockedApp(...owner)) return err(`막힌 앱(${data?.app})의 결과라 돌려주지 않습니다`);
+      // ref 를 쓸 때 이 이름 · 번들 ID 전부로 다시 판단한다(VS Code 처럼 이름 「Code」 에는 막을 낱말이 없고 번들 ID 에만 있는 앱이 있다).
+      if (data?.snapshot_id && owner.length) remember(data.snapshot_id, owner);
       return { content: [{ type: 'text', text: r.out.slice(0, 200_000) }] };
     });
   }
@@ -174,29 +188,35 @@ async function adList(cmd) {
   return d.data;
 }
 
-// 이 도구로 찍은 스냅샷 id → 앱. ref(@id:eN)는 여기 있는 것만 받는다(다른 길로 찍은 막힌 앱의 ref 를 막으려고).
+// 이 도구로 찍은 스냅샷 id → 그 앱의 이름 · 번들 ID 들. ref(@id:eN)는 여기 있는 것만 받는다(다른 길로 찍은 막힌 앱의 ref 를 막으려고).
 // ponytail: 중계기를 다시 켜면 비워진다 → snapshot 을 다시 하면 된다.
 const snapApps = new Map();
-function remember(id, app) {
-  snapApps.set(id, app);
+function remember(id, names) {
+  snapApps.set(id, names);
   if (snapApps.size > 500) snapApps.delete(snapApps.keys().next().value);
 }
 
 // 실행 전에 실제로 손댈 앱을 풀어 막힌 앱인지 본다. 대상을 모르면 실행하지 않는다.
 async function macCheck(args) {
+  if (AD_VERSION !== AD_REVIEWED) return { refuse: `agent-desktop 판이 ${AD_VERSION || '알 수 없음'} 입니다. 막는 규칙은 ${AD_REVIEWED} 에서 검토했으니, 규칙을 다시 확인하기 전에는 mac 을 실행하지 않습니다` };
   const p = macPlan(args);
   if (p.refuse) return p;
   const names = [];
   for (const id of p.snaps) {
     if (!snapApps.has(id)) return { refuse: `@${id} 는 이 도구로 찍은 스냅샷이 아닙니다. snapshot 을 다시 하세요` };
-    names.push(snapApps.get(id));
+    names.push(...snapApps.get(id));
   }
-  if (p.apps.length || p.pids.length || p.windows.length || p.points.length || p.frontmost) {
+  if (p.apps.length || p.windows.length || p.points.length || p.frontmost) {
     const { apps } = await adList('list-apps');
     const wins = p.windows.length || p.points.length || p.frontmost ? await adList('list-windows') : [];
     const ofPid = (pid) => apps.filter((a) => String(a.pid) === String(pid)).flatMap((a) => [a.name, a.bundle_id]);
-    for (const v of p.apps) names.push(v, ...apps.filter((a) => sameApp(a.name, v) || sameApp(a.bundle_id, v)).flatMap((a) => [a.name, a.bundle_id]));
-    for (const v of p.pids) names.push(...ofPid(v));
+    for (const v of p.apps) {
+      const hits = apps.filter((a) => sameApp(a.name, v) || sameApp(a.bundle_id, v));
+      // agent-desktop 은 이름 · 번들 ID 를 대소문자만 무시하고 똑같이 맞춘다(실측). 우리 대조(띄어쓰기 · 점까지 무시)가 더 넓으니
+      // 여기서 못 푼 이름은 agent-desktop 도 못 찾는다 → 거부해 둔다. launch(아직 안 뜬 앱을 띄움)만 이름 글자로 대조한다.
+      if (!hits.length && args[0] !== 'launch') return { refuse: `「${v}」 를 실행 중인 앱에서 찾지 못했습니다. list-apps 의 이름이나 번들 ID 를 그대로 쓰세요` };
+      names.push(...hits.flatMap((a) => [a.name, a.bundle_id]), v);
+    }
     for (const id of p.windows) {
       const w = wins.find((x) => x.id === id);
       if (!w) return { refuse: `창 ${id} 를 찾지 못했습니다. list-windows 로 다시 확인하세요` };
@@ -218,7 +238,7 @@ async function macCheck(args) {
   if (hit) return { refuse: `막힌 앱이라 조작하지 않습니다: ${hit}` };
   const ro = !READ_CMDS.has(args[0]) && readOnlyApp(...names);
   if (ro) return { refuse: `읽기만 허용한 앱이라 ${args[0]} 는 하지 않습니다: ${ro}` };
-  return { app: names[0] };
+  return { names, front: p.frontmost };
 }
 
 // ── 입구 두 개 ───────────────────────────────────────────

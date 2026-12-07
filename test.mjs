@@ -32,6 +32,10 @@ test('맥 앱: 이름 · 번들 ID · 한국어 이름으로 막고, 다른 앱�
   assert.equal(blockedApp('com.apple.Passwords'), 'passwords');
   assert.equal(blockedApp('com.agilebits.onepassword7'), 'onepassword');
   assert.equal(blockedApp('Calculator', 'com.apple.calculator'), null);
+  assert.equal(blockedApp('알림 센터'), '알림센터');
+  assert.equal(blockedApp('com.apple.notificationcenterui'), 'notificationcenter');
+  assert.equal(blockedApp('시스템 설정'.normalize('NFD')), '시스템설정'); // 자모로 풀린 이름
+  assert.equal(readOnlyApp('Code', 'com.microsoft.VSCode'), 'vscode'); // 이름에는 없고 번들 ID 에만 있다
   assert.equal(readOnlyApp('Terminal', 'com.apple.Terminal'), 'terminal');
   assert.equal(readOnlyApp('com.anthropic.claudefordesktop'), 'claude');
   assert.equal(readOnlyApp('계산기', 'com.apple.calculator'), null);
@@ -64,4 +68,28 @@ test('맥 앱: 대상 고르는 길을 빠짐없이 꺼낸다', () => {
   assert.match(macPlan(['session', 'start']).refuse, /session/);
   assert.match(macPlan(['snapshot', '--app', 'Notes', '--debug']).refuse, /--debug/);
   assert.deepEqual(macPlan(['type', '@s1:e2', '암호를 입력']).apps, []); // 입력 글자는 대상이 아니다
+});
+
+test('맥 앱: 검토하지 않은 플래그 · 빈 대상 값 · 알림 · 붙여넣기는 거부', () => {
+  assert.match(macPlan(['snapshot', '--app', 'Notes', '--pid', '1']).refuse, /--pid/); // 모르는 · 숨은 플래그
+  assert.match(macPlan(['focus-window', '--app', 'Notes', '--title', 'Passwords']).refuse, /--title/);
+  assert.match(macPlan(['snapshot', '-ia']).refuse, /-ia/); // 짧은 플래그 묶음
+  assert.match(macPlan(['clipboard-set', '--image', '/tmp/x.png']).refuse, /--image/);
+  assert.match(macPlan(['snapshot', '-v', '--app', 'Notes']).refuse, /-v/);
+  assert.match(macPlan(['click', '--', '@s1:e2']).refuse, /--/);
+  assert.match(macPlan(['snapshot', '--app']).refuse, /값이 없습니다/);
+  assert.match(macPlan(['snapshot', '--app', '--window-id', 'w-1']).refuse, /값이 없습니다/);
+  assert.match(macPlan(['snapshot', '--app', 'Notes', '--surface', 'Notification-Center']).refuse, /알림/);
+  assert.match(macPlan(['open-system-surface', '--surface=action-center']).refuse, /알림/);
+  assert.equal(macPlan(['open-system-surface', '--surface', 'spotlight']).refuse, undefined);
+  assert.match(macPlan(['wait', '--text', '123456']).refuse, /--app/); // 어느 앱인지 모르는 글자 떠보기
+  assert.deepEqual(macPlan(['wait', '--text', '123456', '--app', 'Notes']).apps, ['Notes']);
+  assert.equal(macPlan(['wait', '500']).refuse, undefined);
+  assert.match(macPlan(['press', 'Cmd+Shift+V', '--app', 'Notes']).refuse, /붙여넣기/);
+  assert.match(macPlan(['press', '--app=Notes', 'command + v']).refuse, /붙여넣기/);
+  assert.equal(macPlan(['press', 'cmd+c', '--app', 'Notes']).refuse, undefined);
+  assert.deepEqual(macPlan(['click', '@../x:e1']).snaps, ['../x']); // ref 는 넓게 잡는다(서버가 모르는 스냅샷이라 거부)
+  assert.deepEqual(macPlan(['get', '@S2IQX:e1']).snaps, ['S2IQX']);
+  assert.deepEqual(macPlan(['mouse-wheel', '--headed', '--x', '5', '--y', '6', '--dy', '-3']).points, [[5, 6]]); // 음수 값은 플래그가 아니다
+  assert.deepEqual(macPlan(['move-window', '--app', 'Notes', '--x', '-100', '--y', '50']).points, []); // 창 위치는 좌표 대상이 아니다
 });
