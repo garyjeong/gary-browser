@@ -150,6 +150,8 @@ export function macPlan(args) {
     // 값이 비었거나 다음 칸이 플래그면 거부한다. agent-desktop 과 다르게 읽을 여지를 남기지 않는다.
     const v = eqv ?? rest[++i];
     if (v === undefined || (eqv === undefined && v.startsWith('-') && !NUM.test(v))) return { refuse: `${flag} 의 값이 없습니다` };
+    // 띄우거나 닫을 앱은 값 칸까지 넓게 대조한다. 값 칸 세기가 agent-desktop 과 어긋나도(1.0.2 에서는 실측으로 같음) 실제 앱을 놓치지 않게.
+    if (cmd === 'launch' || cmd === 'close-app') p.apps.push(v);
     if (REF_FLAGS.has(flag)) {
       const ref = v.match(REF);
       if (!ref) return { refuse: `${flag} 에는 snapshot 의 ref 만 넣을 수 있습니다` };

@@ -60,7 +60,8 @@ test('맥 앱: 대상 고르는 길을 빠짐없이 꺼낸다', () => {
   assert.match(macPlan(['permissions', '--guide']).refuse, /--guide/);
   assert.match(macPlan(['screenshot', '--app', 'Finder', '/Users/x/.zshrc']).refuse, /경로/);
   assert.match(macPlan(['snapshot', '--app', 'Notes', '--trace', '/tmp/t']).refuse, /--trace/);
-  assert.deepEqual(macPlan(['launch', '--timeout', '5000', 'com.apple.Passwords']).apps, ['com.apple.Passwords']); // 값 칸은 건너뛴다
+  assert.deepEqual(macPlan(['launch', '--timeout', '5000', 'com.apple.Passwords']).apps, ['5000', 'com.apple.Passwords']); // 값 칸도 넓게 대조
+  assert.deepEqual(macPlan(['close-app', '--wait-timeout=com.apple.Passwords', 'Notes']).apps, ['com.apple.Passwords', 'Notes']);
   assert.deepEqual(macPlan(['drag', '--headed', '--from-xy', '10,20', '--to-xy=30,40']).points, [[10, 20], [30, 40]]);
   assert.deepEqual(macPlan(['mouse-wheel', '--x', '5', '--y', '6', '--dy', '3']).points, [[5, 6]]);
   assert.match(macPlan(['mouse-click', '--headed', '--xy', 'abc']).refuse, /좌표/);
