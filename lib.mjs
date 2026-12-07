@@ -99,8 +99,9 @@ const NO_TARGET = new Set(['skills', 'version', 'status', 'permissions', 'list-a
 // 대상 없이 부를 수 있는 것은 맨 앞 앱 snapshot 하나뿐이다. 결과에 앱 이름이 찍혀 나와 실행 뒤에 다시 대조할 수 있어서다.
 // 그 밖에는 대상을 꼭 적게 한다(검사와 실행 사이에 맨 앞 앱이 바뀔 수 있어서).
 const READ_FRONT = new Set(['snapshot']);
-// 붙여넣기 단축키: 클립보드 읽기를 막아도 붙여 넣고 읽으면 같다. 메뉴의 「붙여넣기」를 누르는 길은 남는다(README).
-const PASTE = (combo) => { const k = String(combo).toLowerCase().split('+').map((x) => x.trim()); return k.at(-1) === 'v' && k.some((m) => ['cmd', 'command', 'meta', 'super'].includes(m)); };
+// 붙여넣기 단축키: 클립보드 읽기를 막아도 붙여 넣고 읽으면 같다. 키 v 에 shift 말고 다른 수식키가 하나라도 붙으면 막는다
+// (agent-desktop 은 cmd · command · meta · super · win · ctrl · control · alt · option · shift 를 받는다, 실측). 메뉴의 「붙여넣기」를 누르는 길은 남는다(README).
+const PASTE = (combo) => { const k = String(combo).toLowerCase().split('+').map((x) => x.trim()); return k.at(-1) === 'v' && k.slice(0, -1).some((m) => m !== 'shift'); };
 // agent-desktop 은 「@아이디:e번호」 꼴만 받고 아이디는 대소문자를 가리지 않는다(실측). 그보다 넓게 잡아 놓치지 않는다.
 const REF = /@([^\s:]+):e\d+/gi;
 const POINT = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/;
@@ -111,7 +112,7 @@ export function macPlan(args) {
   const [cmd, ...rest] = args;
   if (DENY_CMD[cmd]) return { refuse: DENY_CMD[cmd] };
   const p = { apps: [], windows: [], snaps: [], points: [], frontmost: false };
-  let x = null, y = null, text = false;
+  let x = null, y = null, text = false, waitFor = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith('-') || NUM.test(a)) {
@@ -123,6 +124,7 @@ export function macPlan(args) {
     const [, flag, eqv] = a.match(/^(--?[\w-]+)(?:=([\s\S]*))?$/) || [];
     if (!FLAGS.has(flag)) return { refuse: `${a.split('=')[0]} 는 허용 목록에 없는 플래그라 막았습니다` };
     if (flag === '--text') text = true;
+    if (['-w', '--wait-for', '--wait-for-gone'].includes(flag)) waitFor = true;
     const wheel = cmd === 'mouse-wheel' && (flag === '--x' || flag === '--y'); // move-window 의 --x · --y 는 창 위치라 점이 아니다
     if (!TARGET_FLAGS.has(flag) && !wheel) continue;
     // 대상을 고르는 값이 비었거나 다음 칸이 플래그면 거부한다. agent-desktop 과 다르게 읽을 여지를 남기지 않는다.
@@ -147,6 +149,8 @@ export function macPlan(args) {
   const named = p.apps.length + p.windows.length + p.snaps.length + p.points.length;
   if (!named && !NO_TARGET.has(cmd)) {
     if (!READ_FRONT.has(cmd)) return { refuse: `${cmd} 는 대상을 적어야 합니다(--app 또는 snapshot 의 ref)` };
+    // 기다리는 동안 맨 앞 앱이 막힌 앱으로 바뀌면 그 앱 글에 그 글자가 있는지 떠볼 수 있다.
+    if (waitFor) return { refuse: '-w · --wait-for 로 기다릴 때는 --app 으로 앱을 적어야 합니다' };
     p.frontmost = true;
   }
   return p;
